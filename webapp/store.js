@@ -106,7 +106,10 @@ var Store = (function () {
         var t = db.transaction(STORE, 'readwrite');
         var store = t.objectStore(STORE);
         doc.rows.forEach(function (r) {
-          if (r && r.date && r.type) store.put(r);
+          if (!r || !r.date || !r.type) return;
+          // Zero/garbage nights ('0-00-00') are cruft, not history.
+          if (r.type === 'sleep' && !plausibleNight(r.payload && r.payload.night)) return;
+          store.put(r);
         });
         t.oncomplete = function () { resolve(doc.rows.length); };
         t.onerror = function () { reject(t.error); };
@@ -132,6 +135,17 @@ var Store = (function () {
       writes.push(put(key, 'workout', w, w.source));
     });
     return Promise.all(writes).then(function () { return writes.length; });
+  }
+
+  // A night key must be a plausible calendar date. Legacy stores carry a
+  // '0-00-00' zero-night from an old empty-pull bug, and a garbage sleep
+  // header would produce the same shape; imports drop them instead of
+  // re-writing them forever.
+  function plausibleNight(night) {
+    var m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(night || ''));
+    if (!m) return false;
+    var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    return y >= 2020 && y <= 2035 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31;
   }
 
   // Classify one decoded record by its fields (pure, no storage).
@@ -236,7 +250,7 @@ var Store = (function () {
       writes.push(put(date, type, payload, payload.source));
     }
     groups.steps.forEach(function (r) { if (r.date) queue('steps', r.date, r); });
-    groups.sleep.forEach(function (n) { if (n.night) queue('sleep', n.night, n); });
+    groups.sleep.forEach(function (n) { if (plausibleNight(n.night)) queue('sleep', n.night, n); });
     groups.hr.forEach(function (d) { if (d.date) queue('hr', d.date, d); });
     (groups.spo2 || []).forEach(function (r) { if (r.date) queue('spo2', r.date, r); });
     (groups.pressure || []).forEach(function (r) { if (r.date) queue('pressure', r.date, r); });
@@ -411,6 +425,7 @@ var Store = (function () {
     seedFromOut: seedFromOut,
     classifyRecord: classifyRecord,
     normalizeWorkout: normalizeWorkout,
+    plausibleNight: plausibleNight,
     groupRecords: groupRecords,
     routeInput: routeInput,
     parseCsvSteps: parseCsvSteps,

@@ -36,6 +36,15 @@ IDO.codec = (function () {
     return u16le(h, 17) > 0;
   }
 
+  // A dataType-07 header is a real night only when its fall-asleep date is
+  // plausible; a zeroed/garbage date (even with items>0) is not a night.
+  // Mirror of sleep_summary_has_record in src/ido/decoder.py.
+  function sleepHeaderHasRecord(h) {
+    if (h.length < 6) return false;
+    var year = u16le(h, 2), mon = h[4], day = h[5];
+    return year >= 2020 && year <= 2035 && mon >= 1 && mon <= 12 && day >= 1 && day <= 31;
+  }
+
   // CRC-16-CCITT-FALSE (poly 0x1021, init 0xFFFF), over [1..len-3], stored LE.
   function crc16Ccitt(buf, off, len) {
     var crc = 0xFFFF;
@@ -226,6 +235,10 @@ IDO.codec = (function () {
     } else if (dataType === 7 && itemCount === 0) {
       out.kind = 'sleep'; out.empty = true;
       out.message = 'SLEEP dataType=7 items=0: empty-history marker, ignored (not a night).';
+    } else if (dataType === 7 && h.length >= 16 && !sleepHeaderHasRecord(h)) {
+      out.kind = 'sleep'; out.empty = true;
+      out.message = 'SLEEP dataType=7 items=' + itemCount +
+        ': implausible fall-asleep date — ignored (not a night).';
     } else if (dataType === 7 && h.length >= 16) {
       var tot = u16le(h, 14), wake = u16le(h, 16), light = u16le(h, 18);
       var rem = u16le(h, 20), deep = u16le(h, 22);

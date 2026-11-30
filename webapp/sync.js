@@ -208,6 +208,7 @@ IDO.sync = (function () {
   // offset 0, stop on items=0 or staleLimit rounds with no new capture.
   async function pageType(dataType, maxRounds, label, staleLimit, freshFn, onRound) {
     var stale = 0;
+    var capped = false;
     for (var r = 0; r < maxRounds; r++) {
       if (onRound) onRound(r + 1, maxRounds);
       var before = freshFn ? freshFn() : 0;
@@ -220,6 +221,13 @@ IDO.sync = (function () {
       if (getItems(dataType) === 0) { IDO.shell.log(label + ' history empty — paging done.'); break; }
       stale = (freshFn && freshFn() > before) ? 0 : stale + 1;
       if (stale >= staleLimit) { IDO.shell.log(label + ' repeats known records — paging done.'); break; }
+      // The last round still had data: the round cap, not the watch, ended
+      // paging. Unserved records should wait for the next sync — say so.
+      if (r === maxRounds - 1 && getItems(dataType) > 0) capped = true;
+    }
+    if (capped) {
+      IDO.shell.log(label + ' round cap reached with data still coming — run another sync; more ' +
+        label.toLowerCase() + ' records may remain.');
     }
   }
 
@@ -332,6 +340,20 @@ IDO.sync = (function () {
       await saveCaptured((opts.deep ? 'full ' : 'daily ') + todayStr());
       IDO.shell.show((opts.deep ? 'Full sync done' : 'Daily sync done') +
         ' — everything saved. <a href="index.html">Open dashboard →</a> (JSONL download kept as audit trail).');
+    } catch (syncErr) {
+      // Count-data records are consumed on the watch the moment they are
+      // served, so anything already captured is unrecoverable over BLE
+      // unless it is written now. Save what we have, then rethrow.
+      var reason = syncErr && syncErr.message ? syncErr.message : String(syncErr);
+      try {
+        var partial = await saveCaptured('partial ' + todayStr());
+        IDO.shell.log('Sync failed (' + reason + ') — captured data was saved: ' +
+          (partial.length ? partial.join(', ') : 'nothing had been captured yet'));
+      } catch (saveErr) {
+        IDO.shell.log('Sync failed (' + reason + ') and the partial save failed too (' +
+          saveErr + ') — use Download JSONL to keep the audit trail.');
+      }
+      throw syncErr;
     } finally {
       macroRunning = false;
       IDO.shell.setMacroButtons(false);

@@ -235,6 +235,49 @@ const CHUNKS = [
   assert.strictEqual(sleepRows.length, 0, 'empty sleep reply saves no night, got ' + sleepRows.length);
   console.log('capture.test.js: sleep phantom guard passed');
 
+  // Garbage sleep header guard: items>0 but a zeroed fall-asleep date must
+  // not be stored as a '0-00-00' night — same rule family as the zero-lap
+  // swim. Mirror of sleep_summary_has_record in decoder.py (vector pinned in
+  // tests/test_decoder.py).
+  function sleepPayload(header, items) {
+    return Buffer.concat([
+      Buffer.from([0x00, 0x07, 0x00, 0x00, 0x00, items, 0x00, 16, 0x00, 0, 0x00, 0x00, 0x00, 0x00]),
+      header,
+    ]);
+  }
+  function sleepFrame(header, items, seq) {
+    const buf = Buffer.concat([
+      Buffer.from([0xDA, 0xAD, 0xDA, 0xAD, 0x01, 0, 0, 0x04, 0x00, seq, 0x00]),
+      sleepPayload(header, items),
+    ]);
+    buf.writeUInt16LE(buf.length, 5);
+    return new Uint8Array(Buffer.concat([Buffer.from([0x33]), buf]));
+  }
+  const garbageNight = Buffer.alloc(16, 0);
+  garbageNight.writeUInt16LE(426, 14); // plausible totals, zeroed date
+  B.resetCaptures();
+  B.handleV3(sleepFrame(garbageNight, 19, 0x62));
+  let putsBeforeGarbage = puts.length;
+  await B.saveCaptured('garbage-sleep');
+  let garbageRows = puts.slice(putsBeforeGarbage).filter((p) => p.type === 'sleep');
+  assert.strictEqual(garbageRows.length, 0,
+    'garbage-dated sleep header saves no night, got ' + garbageRows.length);
+  // Positive control: same shape with a plausible date is stored.
+  const realNight = Buffer.from(garbageNight);
+  realNight.writeUInt16LE(2026, 2); realNight[4] = 11; realNight[5] = 21;
+  realNight[6] = 23; realNight[7] = 31;
+  realNight.writeUInt16LE(2026, 8); realNight[10] = 11; realNight[11] = 22;
+  realNight[12] = 6; realNight[13] = 37;
+  B.resetCaptures();
+  B.handleV3(sleepFrame(realNight, 19, 0x63));
+  putsBeforeGarbage = puts.length;
+  await B.saveCaptured('real-sleep');
+  garbageRows = puts.slice(putsBeforeGarbage).filter((p) => p.type === 'sleep');
+  assert.strictEqual(garbageRows.length, 1, 'plausible-dated sleep header is stored');
+  assert.strictEqual(garbageRows[0].date, '2026-11-21');
+  assert.strictEqual(garbageRows[0].payload.total_min, 426);
+  console.log('capture.test.js: garbage sleep date guard passed (ignored, real night kept)');
+
   // Cursor paging (live 2026-11-05, ID208 Plus FW v1.01.17): completed-day
   // history is a PERSISTENT cursor, oldest first. Each round is
   // START(b14=0) + matching STOP(b14=0); today comes from a separate b14=1
@@ -499,4 +542,86 @@ const CHUNKS = [
   assert.strictEqual(fallbackSync.liveReads, 2, 'sync still attempts final live snapshot');
   assert.strictEqual(fallbackToday.payload.steps, 2191, 'failed final read retains the earlier live snapshot');
   console.log('capture.test.js: earlier live snapshot retained when final read is missing');
+
+  // A mid-sync BLE failure must not lose records already consumed on the
+  // watch: syncNow saves what was captured under a 'partial' tag before
+  // rethrowing for the UI.
+  {
+    let seqP = 0x300;
+    let servedNight = false;
+    B._stub(
+      function (ch, name, bytes) {
+        const cmd = bytes && bytes.length >= 10 && bytes[0] === 0x33
+          ? (bytes[8] | (bytes[9] << 8)) : -1;
+        if (cmd !== 0x04) return Promise.resolve();
+        const oper = bytes[12], type = bytes[13];
+        if (type === 0x03 && oper === 0x00) {
+          return Promise.reject(new Error('GATT write failed (simulated)'));
+        }
+        if (type === 0x07 && oper === 0x00) {
+          const frame = servedNight
+            ? sleepFrame(Buffer.alloc(16, 0), 0, seqP++) // items=0: empty marker
+            : sleepFrame(realNight, 19, seqP++);
+          servedNight = true;
+          setTimeout(() => B.handleV3(frame), 0);
+        }
+        return Promise.resolve();
+      },
+      function () { return new Promise((res) => setTimeout(res, 5)); },
+      function () { return new Promise((res) => setTimeout(res, 1)); }
+    );
+    B.resetCaptures();
+    const putsBeforeAbort = puts.length;
+    await assert.rejects(() => B.syncNow({}), /GATT write failed/);
+    const abortedSleep = puts.slice(putsBeforeAbort).filter((p) => p.type === 'sleep');
+    assert.strictEqual(abortedSleep.length, 1,
+      'aborted sync still saved the consumed night, got ' + abortedSleep.length);
+    assert.strictEqual(abortedSleep[0].date, '2026-11-21');
+    const partialStamp = puts.slice(putsBeforeAbort).find(
+      (p) => p.date === 'last-sync' && /^partial /.test(p.payload.tag));
+    assert.ok(partialStamp, 'partial save stamps a "partial" last-sync tag');
+    console.log('capture.test.js: mid-sync failure saves partial data before rethrowing');
+  }
+
+  // Daily sync pages at most 8 count-data rounds per type; when the cap is
+  // hit while records keep coming, the app must say so (unserved records
+  // should stay fresh on the watch for the next sync).
+  {
+    let seqC = 0x400;
+    let served = 0;
+    B._stub(
+      function (ch, name, bytes) {
+        const cmd = bytes && bytes.length >= 10 && bytes[0] === 0x33
+          ? (bytes[8] | (bytes[9] << 8)) : -1;
+        if (cmd !== 0x04) return Promise.resolve();
+        const oper = bytes[12], type = bytes[13];
+        if (type === 0x07 && oper === 0x00) {
+          let frame;
+          if (served < 12) {
+            const night = Buffer.from(realNight);
+            night[5] = 1 + served; // distinct nights: 2026-11-01 ..
+            frame = sleepFrame(night, 19, seqC++);
+            served++;
+          } else {
+            frame = sleepFrame(Buffer.alloc(16, 0), 0, seqC++);
+          }
+          setTimeout(() => B.handleV3(frame), 0);
+        }
+        return Promise.resolve();
+      },
+      function () { return new Promise((res) => setTimeout(res, 5)); },
+      function () { return new Promise((res) => setTimeout(res, 1)); }
+    );
+    B.resetCaptures();
+    const logBefore = document.getElementById('log').textContent.length;
+    const putsBeforeCap = puts.length;
+    await B.syncNow({});
+    const cappedSleep = puts.slice(putsBeforeCap).filter((p) => p.type === 'sleep');
+    assert.strictEqual(cappedSleep.length, 8,
+      'daily sync saves the 8 served nights, got ' + cappedSleep.length);
+    const capLog = document.getElementById('log').textContent.slice(logBefore);
+    assert.ok(/more sleep records may remain/.test(capLog),
+      'round-cap truncation is warned about in the log');
+    console.log('capture.test.js: round-cap warning fires when paging is truncated');
+  }
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

@@ -615,6 +615,19 @@ def parse_sleep_summary(header: bytes) -> dict[str, int]:
     }
 
 
+def sleep_summary_has_record(header: bytes) -> bool:
+    """True when the fall-asleep date is plausible (a real night).
+
+    A zeroed or garbage date header is not a night, even with item_count > 0
+    (same rule family as the zero-lap swim marker). Mirror of
+    sleepHeaderHasRecord in webapp/codec.js.
+    """
+    if len(header) < 6:
+        return False
+    year = int.from_bytes(header[2:4], "little")
+    return 2020 <= year <= 2035 and 1 <= header[4] <= 12 and 1 <= header[5] <= 31
+
+
 def parse_swim_summary(header: bytes, data: bytes) -> dict[str, object]:
     """Parse a dataType 0x06 swim record (34-byte header + 15-byte/min data).
 

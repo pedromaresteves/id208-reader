@@ -166,6 +166,12 @@ Header >= 24 bytes.
 Totals include awake time (`wake + light + REM + deep == total`). There is no
 per-minute stage timeline in this record.
 
+A record whose fall-asleep date is implausible (zeroed/garbage year, month or
+day, even with `items > 0`) is ignored like the empty marker — same rule family
+as the zero-lap swim. Guard: `sleepHeaderHasRecord` (codec.js) /
+`sleep_summary_has_record` (decoder.py). The legacy `'0-00-00'` store rows came
+from the old pre-guard empty-pull path and are dropped on import.
+
 ### Swim (06)
 
 34-byte header + 15-byte per-minute items.
@@ -319,7 +325,10 @@ files, or `steps.csv`.
   new completed days can be captured. A factory reset starts a fresh store and
   cursor (first post-reset day served on 2026-11-07).
 - **Count-data is one-shot.** Fresh sleep/workout/swim records are served
-  once; old records return `items=0`.
+  once; old records return `items=0`. A mid-sync BLE failure therefore saves
+  whatever was already captured under a `partial` tag before failing, and a
+  daily sync that hits its 8-round cap while records keep coming warns that
+  more may remain — sync again to drain them.
 - **Workout mode is unavailable** in type-04 data.
 - **Bulk characteristic unusable on this bond** (`0x0AF1` writes refused).
 - **Sleep is totals only**; `sleep.html` marks in-progress nights best-effort

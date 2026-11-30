@@ -43,6 +43,30 @@ assert.strictEqual(
 assert.strictEqual(Store.classifyRecord({}), null);
 assert.strictEqual(Store.classifyRecord(null), null);
 
+// Imports drop zero/garbage nights: plausibleNight is the shared gate for
+// importJSON and writeGroups ('0-00-00' is a legacy empty-pull artifact).
+assert.strictEqual(Store.plausibleNight('2026-11-21'), true);
+assert.strictEqual(Store.plausibleNight('2026-9-8'), true, 'unpadded single-digit shape accepted');
+assert.strictEqual(Store.plausibleNight('0-00-00'), false, 'legacy zero-night dropped');
+assert.strictEqual(Store.plausibleNight('1999-12-31'), false, 'out-of-range year dropped');
+assert.strictEqual(Store.plausibleNight('2026-13-01'), false, 'impossible month dropped');
+assert.strictEqual(Store.plausibleNight('2026-11-32'), false, 'impossible day dropped');
+assert.strictEqual(Store.plausibleNight(''), false);
+assert.strictEqual(Store.plausibleNight(undefined), false);
+assert.strictEqual(Store.plausibleNight(null), false);
+// Backup-rows routing still groups both; the write gate drops the zero row.
+const routedZero = Store.routeInput({
+  rows: [
+    { date: '0-00-00', type: 'sleep', payload: { night: '0-00-00' } },
+    { date: '2026-11-21', type: 'sleep', payload: sleep[0] },
+  ],
+});
+assert.strictEqual(routedZero.sleep.length, 2);
+assert.strictEqual(
+  routedZero.sleep.filter((n) => Store.plausibleNight(n.night)).length, 1,
+  'only the plausible night passes the write gate'
+);
+
 // sync.py workout rows normalize to phone shape (aliases + bpm pairs).
 const norm = Store.normalizeWorkout(workouts[0]);
 assert.strictEqual(norm.durationsS, workouts[0].durations_s);

@@ -39,6 +39,7 @@ from ido.decoder import (
     parse_v3_health_common,
     parse_vitals_day,
     parse_workout_summary,
+    sleep_summary_has_record,
     swim_summary_has_record,
 )
 
@@ -415,6 +416,29 @@ def test_sleep_paging_end_of_history_is_empty() -> None:
     assert common["item_count"] == 0
     assert common["data_size"] == 0
     assert set(payload[14 : 14 + common["head_size"]]) == {0}
+
+
+def test_sleep_summary_has_record_separates_garbage_date() -> None:
+    # items>0 with a zeroed/garbage fall-asleep date is not a night — same
+    # rule family as the zero-lap swim marker. Mirror of sleepHeaderHasRecord
+    # in webapp/codec.js (vector also pinned in webapp/capture.test.js).
+    good = bytearray(bytes(40))
+    good[2:4] = (2026).to_bytes(2, "little")
+    good[4], good[5] = 9, 28
+    assert sleep_summary_has_record(bytes(good))
+    # Zeroed header (the shape that once stored a '0-00-00' night).
+    assert not sleep_summary_has_record(bytes(40))
+    # Short header or impossible date parts.
+    assert not sleep_summary_has_record(bytes(5))
+    bad_year = bytearray(good)
+    bad_year[2:4] = (1999).to_bytes(2, "little")
+    assert not sleep_summary_has_record(bytes(bad_year))
+    bad_month = bytearray(good)
+    bad_month[4] = 0
+    assert not sleep_summary_has_record(bytes(bad_month))
+    bad_day = bytearray(good)
+    bad_day[5] = 32
+    assert not sleep_summary_has_record(bytes(bad_day))
 
 
 def test_parse_hr_day_matches_watch_oct3() -> None:

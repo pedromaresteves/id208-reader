@@ -19,6 +19,7 @@ from ido.decoder import (
     parse_v3_health_common,
     parse_vitals_day,
     parse_workout_summary,
+    sleep_summary_has_record,
     swim_summary_has_record,
 )
 
@@ -147,6 +148,8 @@ def collect_health(
                     }
                 )
             elif common["data_type"] == 0x07 and len(head) >= 16:
+                if not sleep_summary_has_record(head):
+                    continue  # zeroed/garbage date header — not a night
                 summary = parse_sleep_summary(head)
                 sleep_rows.append({**summary, "source": source})
             elif common["data_type"] == 0x03 and len(head) >= 10:
